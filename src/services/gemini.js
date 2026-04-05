@@ -40,12 +40,16 @@ async function loadPromptTemplate() {
 /**
  * Generate a JSON array of scenes from a movie idea.
  * @param {string} movieIdea - The user's movie idea/script idea
+ * @param {number} [maxScenes=6] - Maximum number of scenes to generate (1-15)
  * @returns {Promise<Array<{sceneNumber: number, description: string, narration: string}>>}
  */
-export async function generateScenes(movieIdea) {
+export async function generateScenes(movieIdea, maxScenes = 6) {
   if (!ai) throw new Error('API key not configured');
+  const cap = Math.min(15, Math.max(1, Number(maxScenes) || 6));
   const template = await loadPromptTemplate();
-  const prompt = template.replace(/\{\{MOVIE_IDEA\}\}/g, movieIdea.trim());
+  const prompt = template
+    .replace(/\{\{MOVIE_IDEA\}\}/g, movieIdea.trim())
+    .replace(/\{\{MAX_SCENES\}\}/g, String(cap));
   const response = await ai.models.generateContent({
     model: MODELS.text,
     contents: [{ parts: [{ text: prompt }] }],
@@ -53,7 +57,34 @@ export async function generateScenes(movieIdea) {
   const text = response?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
   if (!text) throw new Error('No response from Gemini');
   const parsed = JSON.parse(text.replace(/```json\n?|\n?```/g, '').trim());
-  return Array.isArray(parsed) ? parsed : [parsed];
+  const arr = Array.isArray(parsed) ? parsed : [parsed];
+  return arr.slice(0, cap);
+}
+
+/**
+ * Translate an array of narration strings to the target language using AI.
+ * Preserves TTS tags like [excited] or [whispering] in the output.
+ * @param {string[]} narrations - Array of narration strings (one per scene)
+ * @param {string} targetLanguage - Target language name (e.g. "Spanish (South America)")
+ * @returns {Promise<string[]>} - Array of translated strings in the same order
+ */
+export async function translateNarrations(narrations, targetLanguage) {
+  if (!ai) throw new Error('API key not configured');
+  if (!narrations?.length) return [];
+  const prompt = `You are a translator. Translate the following narration lines into ${targetLanguage}. Preserve any emotional/TTS tags in square brackets (e.g. [excited], [whispering]) exactly as-is or translate the tag word if appropriate. Return a JSON array of strings only, one string per line, in the same order. No other text.
+
+Narrations to translate:
+${narrations.map((n, i) => `${i + 1}. ${n}`).join('\n')}`;
+  const response = await ai.models.generateContent({
+    model: MODELS.text,
+    contents: [{ parts: [{ text: prompt }] }],
+  });
+  const text = response?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  if (!text) throw new Error('No translation response');
+  const cleaned = text.replace(/```json\n?|\n?```/g, '').trim();
+  const parsed = JSON.parse(cleaned);
+  const arr = Array.isArray(parsed) ? parsed : [parsed];
+  return arr.map((s) => (typeof s === 'string' ? s : String(s ?? '')));
 }
 
 /**
@@ -109,6 +140,89 @@ export async function generateImage(description, anchorImages = [], modelId = MO
     }
   }
   throw new Error('No image in response');
+}
+
+/**
+ * Generate a YouTube video title using script + optional images as context.
+ * @param {string} scriptContext - Full script text (scenes with descriptions and narrations)
+ * @param {Array<Blob|null>} imageBlobs - Optional images (anchor or scene) for context
+ * @returns {Promise<string>}
+ */
+export async function generateYouTubeTitle(scriptContext, imageBlobs = []) {
+  if (!ai) throw new Error('API key not configured');
+  const parts = [{ text: `Based on the following video script (and optional reference images), generate a single, catchy YouTube video title. Output only the title, no quotes or extra text.\n\nScript:\n${scriptContext || '(none)'}` }];
+  for (let i = 0; i < imageBlobs.length; i++) {
+    const blob = imageBlobs[i];
+    if (blob) {
+      const base64 = await blobToBase64(blob);
+      parts.push({ inlineData: { mimeType: blob.type || 'image/png', data: base64 } });
+    }
+  }
+  const response = await ai.models.generateContent({
+    model: MODELS.text,
+    contents: [{ parts }],
+  });
+  const text = response?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  return text || '';
+}
+
+/**
+ * Generate a YouTube video description using script + optional images as context.
+ * @param {string} scriptContext - Full script text
+ * @param {Array<Blob|null>} imageBlobs - Optional images for context
+ * @returns {Promise<string>}
+ */
+export async function generateYouTubeDescription(scriptContext, imageBlobs = []) {
+  if (!ai) throw new Error('API key not configured');
+  const parts = [{ text: `Based on the following video script (and optional reference images), generate a YouTube video description (2-4 short paragraphs, engaging and SEO-friendly). Output only the description.\n\nScript:\n${scriptContext || '(none)'}` }];
+  for (let i = 0; i < imageBlobs.length; i++) {
+    const blob = imageBlobs[i];
+    if (blob) {
+      const base64 = await blobToBase64(blob);
+      parts.push({ inlineData: { mimeType: blob.type || 'image/png', data: base64 } });
+    }
+  }
+  const response = await ai.models.generateContent({
+    model: MODELS.text,
+    contents: [{ parts }],
+  });
+  const text = response?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  return text || '';
+}
+
+const YOUTUBE_THUMBNAIL_MODELS = { cheap: 'gemini-2.5-flash-image', expensive: 'gemini-3-pro-image-preview' };
+
+/**
+ * Generate a YouTube thumbnail image using script + optional images as context.
+ * @param {string} scriptContext - Full script text
+ * @param {Array<Blob|null>} imageBlobs - Optional images for style/content reference
+ * @param {'cheap'|'expensive'} modelTier - 'cheap' or 'expensive' image model
+ * @returns {Promise<Blob>}
+ */
+export async function generateYouTubeThumbnail(scriptContext, imageBlobs = [], modelTier = 'cheap') {
+  if (!ai) throw new Error('API key not configured');
+  const modelId = YOUTUBE_THUMBNAIL_MODELS[modelTier] || YOUTUBE_THUMBNAIL_MODELS.cheap;
+  const parts = [{ text: `Generate a single, eye-catching YouTube thumbnail image that represents this video. Style it for a short-form reel (e.g. vertical or square, bold and engaging). Output only the image.\n\nVideo script:\n${scriptContext || '(none)'}` }];
+  for (let i = 0; i < imageBlobs.length; i++) {
+    const blob = imageBlobs[i];
+    if (blob) {
+      const base64 = await blobToBase64(blob);
+      parts.push({ inlineData: { mimeType: blob.type || 'image/png', data: base64 } });
+    }
+  }
+  const response = await ai.models.generateContent({
+    model: modelId,
+    contents: [{ parts }],
+    config: { responseModalities: ['TEXT', 'IMAGE'] },
+  });
+  const outParts = response?.candidates?.[0]?.content?.parts || [];
+  for (const part of outParts) {
+    if (part.inlineData?.data) {
+      const bytes = Uint8Array.from(atob(part.inlineData.data), c => c.charCodeAt(0));
+      return new Blob([bytes], { type: part.inlineData.mimeType || 'image/png' });
+    }
+  }
+  throw new Error('No thumbnail image in response');
 }
 
 async function blobToBase64(blob) {

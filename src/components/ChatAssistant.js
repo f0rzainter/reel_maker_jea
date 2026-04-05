@@ -29,7 +29,7 @@ export default function ChatAssistant({
   return (
     <div className="fixed bottom-6 right-6 w-96 max-w-[calc(100vw-2rem)] bg-slate-800 border border-slate-600 rounded-xl shadow-2xl flex flex-col overflow-hidden z-50">
       <div className="flex items-center justify-between px-4 py-3 bg-slate-700/50 border-b border-slate-600">
-        <h3 className="font-semibold text-slate-200">AI Reel Maker Assistant</h3>
+        <h3 className="font-semibold text-slate-200">Reel Maker Assistant</h3>
         <button
           type="button"
           onClick={onClose}

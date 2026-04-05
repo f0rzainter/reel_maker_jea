@@ -1,13 +1,14 @@
 import React, { useState, useCallback, useRef } from 'react';
-import { generateScenes, generateImage, generateTTS, fetchElevenLabsVoices } from './services/gemini';
+import { generateScenes, generateImage, generateTTS, fetchElevenLabsVoices, translateNarrations, generateYouTubeTitle, generateYouTubeDescription, generateYouTubeThumbnail } from './services/gemini';
 import { assembleVideo } from './services/ffmpegService';
-import { createAssistantChat, sendAssistantMessage } from './services/apiService';
+import { createAssistantChat, sendAssistantMessage, buildScriptContext } from './services/apiService';
 import MovieInput from './components/MovieInput';
 import AnchorImages from './components/AnchorImages';
 import AnimatedDots from './components/AnimatedDots';
-import SceneEditor from './components/SceneEditor';
+import SceneEditor, { TRANSLATION_LANGUAGES } from './components/SceneEditor';
 import VideoAssembly from './components/VideoAssembly';
-import ChatAssistant from './components/ChatAssistant';
+import YouTubeMetadata from './components/YouTubeMetadata';
+import ChatPanel from './components/ChatPanel';
 
 function getProjectName() {
   const now = new Date();
@@ -19,15 +20,26 @@ const initialScene = (item) => ({
   sceneNumber: item.sceneNumber ?? 0,
   description: item.description ?? '',
   narration: item.narration ?? '',
+  translatedNarration: item.translatedNarration ?? '',
   imageBlob: null,
   audioBlob: null,
 });
+
+/** Single source of truth for narration text used for TTS/video: use translated when mode is translated and non-empty, else original. */
+function getNarrationForTTS(scene, viewMode) {
+  if (!scene) return '';
+  if (viewMode === 'translated' && (scene.translatedNarration ?? '').trim() !== '') {
+    return scene.translatedNarration.trim();
+  }
+  return (scene.narration ?? '').trim();
+}
 
 function App() {
   const [projectName, setProjectName] = useState(null);
   const [movieIdea, setMovieIdea] = useState('');
   const [anchorImages, setAnchorImages] = useState([null, null, null]);
   const [scenes, setScenes] = useState([]);
+  const [maxScenes, setMaxScenes] = useState(6);
   const [imageModel, setImageModel] = useState('gemini-2.5-flash-image');
   const [voiceProvider, setVoiceProvider] = useState('gemini');
   const [voice, setVoice] = useState('Kore');
@@ -42,7 +54,14 @@ function App() {
   const [error, setError] = useState(null);
   const [chatMessages, setChatMessages] = useState([]);
   const [chatLoading, setChatLoading] = useState(false);
-  const [chatOpen, setChatOpen] = useState(false);
+  const [youtubeTitle, setYoutubeTitle] = useState('');
+  const [youtubeDescription, setYoutubeDescription] = useState('');
+  const [youtubeThumbnailBlob, setYoutubeThumbnailBlob] = useState(null);
+  const [youtubeThumbnailModelTier, setYoutubeThumbnailModelTier] = useState('cheap');
+  const [youtubeTitleLoading, setYoutubeTitleLoading] = useState(false);
+  const [youtubeDescriptionLoading, setYoutubeDescriptionLoading] = useState(false);
+  const [youtubeThumbnailLoading, setYoutubeThumbnailLoading] = useState(false);
+  const [narrationViewMode, setNarrationViewMode] = useState('original'); // 'original' | 'translated' — which text is used for TTS
   const assistantChatRef = useRef(null);
 
   const handleGenerateScenes = useCallback(async () => {
@@ -50,20 +69,34 @@ function App() {
     setLoading(true);
     setError(null);
     try {
-      const generated = await generateScenes(movieIdea.trim());
-      setScenes(generated.map(initialScene));
+      const generated = await generateScenes(movieIdea.trim(), maxScenes);
+      const capped = generated.slice(0, Math.min(15, Math.max(1, Number(maxScenes) || 6)));
+      setScenes(capped.map((s, i) => ({ ...initialScene(s), sceneNumber: i + 1 })));
       setProjectName(getProjectName());
     } catch (err) {
       setError(err?.message || 'Failed to generate scenes');
     } finally {
       setLoading(false);
     }
-  }, [movieIdea]);
+  }, [movieIdea, maxScenes]);
 
   const handleUpdateScene = useCallback((index, field, value) => {
     setScenes((prev) =>
-      prev.map((s, i) => (i === index ? { ...s, [field]: value } : s))
+      prev.map((s, i) => {
+        const next = i === index ? { ...s, [field]: value } : s;
+        if (i === index && (field === 'narration' || field === 'translatedNarration')) {
+          return { ...next, audioBlob: null };
+        }
+        return next;
+      })
     );
+  }, []);
+
+  const handleDeleteScene = useCallback((index) => {
+    setScenes((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      return next.map((s, i) => ({ ...s, sceneNumber: i + 1 }));
+    });
   }, []);
 
   const handleGenerateImage = useCallback(async (index) => {
@@ -104,12 +137,13 @@ function App() {
 
   const handleGenerateAudio = useCallback(async (index) => {
     const scene = scenes[index];
-    if (!scene?.narration) return;
+    const textForTTS = getNarrationForTTS(scene, narrationViewMode);
+    if (!textForTTS) return;
     setGeneratingIndex(index);
     setError(null);
     try {
       const voiceToUse = voiceProvider === 'elevenlabs' ? elevenLabsVoiceId : voice;
-      const blob = await generateTTS(scene.narration, voiceProvider, voiceToUse);
+      const blob = await generateTTS(textForTTS, voiceProvider, voiceToUse);
       setScenes((prev) =>
         prev.map((s, i) => (i === index ? { ...s, audioBlob: blob } : s))
       );
@@ -118,7 +152,7 @@ function App() {
     } finally {
       setGeneratingIndex(null);
     }
-  }, [scenes, voice, voiceProvider, elevenLabsVoiceId]);
+  }, [scenes, narrationViewMode, voice, voiceProvider, elevenLabsVoiceId]);
 
   const handleAssistantScript = useCallback((args) => {
     if (!args?.scenes || !Array.isArray(args.scenes)) return;
@@ -126,6 +160,92 @@ function App() {
     setScenes(normalized);
     setProjectName(getProjectName());
   }, []);
+
+  const handleTranslateNarrations = useCallback(async (langId) => {
+    const label = TRANSLATION_LANGUAGES.find((l) => l.id === langId)?.label || langId;
+    setError(null);
+    try {
+      const narrations = scenes.map((s) => s.narration ?? '');
+      const translated = await translateNarrations(narrations, label);
+      setScenes((prev) =>
+        prev.map((s, i) => ({
+          ...s,
+          translatedNarration: translated[i] ?? s.translatedNarration ?? '',
+          audioBlob: null,
+        }))
+      );
+    } catch (err) {
+      setError(err?.message || 'Translation failed');
+    }
+  }, [scenes]);
+
+  const handleTranslateNarrationsFromChat = useCallback(async (languageLabel) => {
+    setError(null);
+    try {
+      const narrations = scenes.map((s) => s.narration ?? '');
+      const translated = await translateNarrations(narrations, languageLabel);
+      setScenes((prev) =>
+        prev.map((s, i) => ({
+          ...s,
+          translatedNarration: translated[i] ?? s.translatedNarration ?? '',
+          audioBlob: null,
+        }))
+      );
+    } catch (err) {
+      setError(err?.message || 'Translation failed');
+    }
+  }, [scenes]);
+
+  const youtubeContextBlobs = useCallback(() => {
+    const blobs = [];
+    anchorImages.forEach((img) => { if (img) blobs.push(img); });
+    scenes.forEach((s) => { if (s?.imageBlob) blobs.push(s.imageBlob); });
+    return blobs.slice(0, 5);
+  }, [anchorImages, scenes]);
+
+  const handleGenerateYouTubeTitle = useCallback(async () => {
+    setError(null);
+    setYoutubeTitleLoading(true);
+    try {
+      const scriptContext = buildScriptContext(scenes);
+      const title = await generateYouTubeTitle(scriptContext, youtubeContextBlobs());
+      setYoutubeTitle(title);
+    } catch (err) {
+      setError(err?.message || 'Failed to generate title');
+    } finally {
+      setYoutubeTitleLoading(false);
+    }
+  }, [scenes, youtubeContextBlobs]);
+
+  const handleGenerateYouTubeDescription = useCallback(async () => {
+    setError(null);
+    setYoutubeDescriptionLoading(true);
+    try {
+      const scriptContext = buildScriptContext(scenes);
+      const desc = await generateYouTubeDescription(scriptContext, youtubeContextBlobs());
+      setYoutubeDescription(desc);
+    } catch (err) {
+      setError(err?.message || 'Failed to generate description');
+    } finally {
+      setYoutubeDescriptionLoading(false);
+    }
+  }, [scenes, youtubeContextBlobs]);
+
+  const handleGenerateYouTubeThumbnail = useCallback(async (modelTierFromChat) => {
+    setError(null);
+    setYoutubeThumbnailLoading(true);
+    try {
+      const validTier = (modelTierFromChat === 'expensive' || modelTierFromChat === 'cheap') ? modelTierFromChat : undefined;
+      const tier = validTier ?? youtubeThumbnailModelTier;
+      const scriptContext = buildScriptContext(scenes);
+      const blob = await generateYouTubeThumbnail(scriptContext, youtubeContextBlobs(), tier);
+      setYoutubeThumbnailBlob(blob);
+    } catch (err) {
+      setError(err?.message || 'Failed to generate thumbnail');
+    } finally {
+      setYoutubeThumbnailLoading(false);
+    }
+  }, [scenes, youtubeContextBlobs, youtubeThumbnailModelTier]);
 
   const handleChatSend = useCallback(
     async (message) => {
@@ -153,7 +273,14 @@ function App() {
             return next;
           });
         };
-        await sendAssistantMessage(chat, message, handleAssistantScript, anchorImages, onChunk);
+        const scriptContext = buildScriptContext(scenes);
+        const toolHandlers = {
+          onTranslateNarrations: handleTranslateNarrationsFromChat,
+          onGenerateYouTubeTitle: handleGenerateYouTubeTitle,
+          onGenerateYouTubeDescription: handleGenerateYouTubeDescription,
+          onGenerateYouTubeThumbnail: handleGenerateYouTubeThumbnail,
+        };
+        await sendAssistantMessage(chat, message, handleAssistantScript, anchorImages, onChunk, scriptContext, toolHandlers);
       } catch (err) {
         console.error('[AI Reel Maker] Error:', err);
         setChatMessages((prev) => {
@@ -171,7 +298,7 @@ function App() {
         setChatLoading(false);
       }
     },
-    [handleAssistantScript, anchorImages]
+    [handleAssistantScript, anchorImages, scenes, handleTranslateNarrationsFromChat, handleGenerateYouTubeTitle, handleGenerateYouTubeDescription, handleGenerateYouTubeThumbnail]
   );
 
   const handleAssemble = useCallback(async () => {
@@ -184,8 +311,12 @@ function App() {
     setAssembleStatus({ currentScene: null, totalScenes: scenes.length });
     setError(null);
     try {
+      const scenesWithEffectiveNarration = scenes.map((s) => ({
+        ...s,
+        narration: getNarrationForTTS(s, narrationViewMode) || (s.narration ?? ''),
+      }));
       const blob = await assembleVideo(
-        scenes,
+        scenesWithEffectiveNarration,
         (p, status) => {
           setAssembleProgress(p);
           if (status) setAssembleStatus(status);
@@ -200,13 +331,13 @@ function App() {
       setAssembleProgress(null);
       setAssembleStatus({ currentScene: null, totalScenes: 0 });
     }
-  }, [scenes, includeSubtitles]);
+  }, [scenes, narrationViewMode, includeSubtitles]);
 
   return (
     <div className="min-h-screen bg-slate-900 text-slate-100">
       <div className="max-w-6xl mx-auto px-4 py-8">
         <header className="mb-8">
-          <h1 className="text-3xl font-bold text-slate-100">AI Reel Maker</h1>
+          <h1 className="text-3xl font-bold text-slate-100">Reel Maker</h1>
           <p className="text-slate-400 mt-1">Create videos from ideas with AI-generated scenes, images, and narration</p>
         </header>
 
@@ -227,7 +358,19 @@ function App() {
             <h3 className="text-sm font-medium text-slate-300 mb-3">Anchor Images (optional)</h3>
             <AnchorImages anchorImages={anchorImages} onAnchorChange={handleAnchorChange} />
           </div>
-          <div className="mt-6 pt-6 border-t border-slate-600">
+          <div className="mt-6 pt-6 border-t border-slate-600 flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2">
+              <span className="text-slate-400 text-sm">Max scenes</span>
+              <select
+                value={maxScenes}
+                onChange={(e) => setMaxScenes(Number(e.target.value))}
+                className="px-2 py-1.5 rounded-lg bg-slate-700 border border-slate-600 text-slate-200 text-sm"
+              >
+                {Array.from({ length: 15 }, (_, i) => i + 1).map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </label>
             <button
               onClick={handleGenerateScenes}
               disabled={loading || !movieIdea.trim()}
@@ -245,6 +388,9 @@ function App() {
               <SceneEditor
                 scenes={scenes}
                 onUpdate={handleUpdateScene}
+                onDeleteScene={handleDeleteScene}
+                narrationViewMode={narrationViewMode}
+                onNarrationViewModeChange={setNarrationViewMode}
                 imageModel={imageModel}
                 onImageModelChange={setImageModel}
                 voiceProvider={voiceProvider}
@@ -257,11 +403,30 @@ function App() {
                 onGenerateImage={handleGenerateImage}
                 onGenerateAudio={handleGenerateAudio}
                 generating={generatingIndex}
+                onTranslateAll={handleTranslateNarrations}
               />
             </section>
 
             <section className="mb-8 p-6 rounded-xl bg-slate-800/50 border border-slate-700">
-              <h2 className="text-lg font-semibold text-slate-200 mb-4">3. Video Generation</h2>
+              <h2 className="text-lg font-semibold text-slate-200 mb-4">3. YouTube Metadata</h2>
+              <YouTubeMetadata
+                title={youtubeTitle}
+                description={youtubeDescription}
+                thumbnailBlob={youtubeThumbnailBlob}
+                onGenerateTitle={handleGenerateYouTubeTitle}
+                onGenerateDescription={handleGenerateYouTubeDescription}
+                onGenerateThumbnail={handleGenerateYouTubeThumbnail}
+                titleLoading={youtubeTitleLoading}
+                descriptionLoading={youtubeDescriptionLoading}
+                thumbnailLoading={youtubeThumbnailLoading}
+                thumbnailModelTier={youtubeThumbnailModelTier}
+                onThumbnailModelTierChange={setYoutubeThumbnailModelTier}
+                disabled={!scenes.length}
+              />
+            </section>
+
+            <section className="mb-8 p-6 rounded-xl bg-slate-800/50 border border-slate-700">
+              <h2 className="text-lg font-semibold text-slate-200 mb-4">4. Video Generation</h2>
               <VideoAssembly
                 onAssemble={handleAssemble}
                 assembleProgress={assembleProgress}
@@ -274,28 +439,14 @@ function App() {
             </section>
           </>
         )}
-      </div>
 
-      {chatOpen ? (
-        <ChatAssistant
+        <ChatPanel
           messages={chatMessages}
           onSend={handleChatSend}
           loading={chatLoading}
-          onClose={() => setChatOpen(false)}
-          isOpen={true}
+          error={error}
         />
-      ) : (
-        <button
-          type="button"
-          onClick={() => setChatOpen(true)}
-          className="fixed bottom-6 right-6 w-14 h-14 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg flex items-center justify-center z-40 transition-colors"
-          aria-label="Open assistant"
-        >
-          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-          </svg>
-        </button>
-      )}
+      </div>
     </div>
   );
 }

@@ -1,51 +1,85 @@
-# AI Reel Maker
+# Reel Maker
 
-Create videos from an idea using AI. Enter a movie concept, and the app generates a script with scenes, then produces static images and narration for each scene. Finally, it assembles everything into a downloadable video.
+A browser-based app that turns a short movie idea into a vertical (9:16) reel: AI-generated script, scene images, narration (TTS), optional subtitles, and a single downloadable MP4.
 
-## What It Does
+**Repository:** `reel_maker_jea` (portfolio / public GitHub)
 
-1. **Script from idea** – AI (Gemini) turns your movie idea into a script with scenes, each with a visual description and narration text. Two ways to generate:
-   - **Generate Scenes button** – Enter your idea and click to generate.
-   - **AI Chat Assistant** – Click the chat button (bottom-right) to brainstorm with an AI agent. Describe your idea, mood, and anchor images; the assistant calls the `generateMovieScript` tool to write scenes directly into the scene editor.
+## Features
 
-2. **Images** – AI (Gemini) generates images for each scene from the descriptions. Optional anchor images can be used as style references.
+- **Script** — Gemini turns your idea into scenes (description + narration), with optional max scene count and per-scene editing or deletion.
+- **Images** — Per-scene image generation with optional anchor references; YouTube-style title, description, and thumbnail helpers.
+- **Translation** — Translate narrations while keeping originals; toggle Original / Translated for editing and TTS.
+- **Audio** — Gemini TTS or optional ElevenLabs; audio cache clears when narration or translation changes so video matches the active text.
+- **Video** — FFmpeg.wasm assembles images + audio into 720×1280 MP4 with optional burned-in subtitles.
+- **Assistant** — Inline chat with tool calls (script, translate, YouTube metadata) wired to the same UI state as the buttons.
 
-3. **Audio** – TTS for narration using either:
-   - **Gemini** – Built-in voices (Kore, Aoede, Callirrhoe)
-   - **ElevenLabs** – Higher quality voices (requires API key)
+## Tech stack
 
-4. **Video Generation** – Assembles images and audio into a 9:16 reel with optional burned-in subtitles. Output is 720×1280.
+- **React 19** (Create React App, `react-scripts`)
+- **Tailwind CSS**
+- **Google Gemini** (`@google/genai`) — text, image, TTS, chat + function calling
+- **ElevenLabs** (optional) — REST TTS when selected in the UI
+- **FFmpeg.wasm** — client-side video assembly
+- **COI / SharedArrayBuffer** — headers via `setupProxy.js` for FFmpeg
 
-## How to Run
+## Prerequisites
 
-1. Open terminal in an empty folder
-2. Run:
+- **Node.js** LTS (e.g. 18+ or 20+)
+- **npm**
+- A **Gemini API key** ([Google AI Studio](https://aistudio.google.com/))
 
-```bash
-git clone <repository-url> .
+## Setup (Windows)
+
+From the project root (PowerShell or Command Prompt):
+
+```powershell
+cd path\to\reel_maker_jea
+copy .env.example .env.local
+```
+
+Edit `.env.local` and set `REACT_APP_GEMINI_API_KEY`. Optionally set `REACT_APP_ELEVENLABS_API_KEY` if you use ElevenLabs voices.
+
+```powershell
 npm install
-npm start
+npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+Open [http://localhost:3000](http://localhost:3000).  
+(Equivalent: `npm start`.)
 
-## Environment Variables
+## Environment variables
 
-Create a `.env` file in the project root with your API keys:
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `REACT_APP_GEMINI_API_KEY` | Yes (for AI features) | Gemini for script, images, default TTS, chat, translation, YouTube helpers |
+| `REACT_APP_ELEVENLABS_API_KEY` | No | ElevenLabs TTS when that provider is selected in the UI |
 
-```
-REACT_APP_GEMINI_API_KEY=your_gemini_api_key
-REACT_APP_ELEVENLABS_API_KEY=your_elevenlabs_api_key  # optional, for ElevenLabs TTS
-REACT_APP_ELEVENLABS_VOICE_ID=your_voice_id          # optional, for ElevenLabs TTS
-```
+CRA reads `.env`, `.env.local`, etc. at **dev server start** — restart after changing env files.
 
-- **Gemini** is required for script generation, image generation, and TTS (if you use Gemini).
-- **ElevenLabs** is optional; use it only if you prefer ElevenLabs voices over Gemini.
+See `.env.example` for a template (placeholders only).
 
-## Build for Production
+## Production build
 
-```bash
+```powershell
 npm run build
 ```
 
-The built app is in the `build` folder.
+Output is in the `build/` folder (served as static files; configure your host for SPA routing if needed).
+
+## Security notes for contributors
+
+- Do **not** commit `.env`, `.env.local`, or any file containing real API keys.
+- This repo uses **only** `process.env.REACT_APP_*` in source — **no hardcoded Gemini or OpenAI keys** in `src/` or `public/`.
+- **Risky (local only):** `.env.local` often holds real keys. It must stay ignored. Verify before pushing:
+
+  ```powershell
+  git check-ignore -v .env.local
+  ```
+
+  If `.env.local` was ever committed, remove it from Git history and **rotate** your API keys.
+
+- If you add screenshots or demos, avoid capturing keys in the image.
+
+## License
+
+Add a `LICENSE` file if you want to specify terms for your portfolio repo.

@@ -1,5 +1,5 @@
 {
-  "name": "test",
+  "name": "reel-maker",
   "version": "0.1.0",
   "private": true,
   "dependencies": {
@@ -22,6 +22,7 @@
     "web-vitals": "^2.1.4"
   },
   "scripts": {
+    "dev": "react-scripts start",
     "postinstall": "node -e \"const fs=require('fs'),path=require('path');const d=path.join(process.cwd(),'public','fonts');fs.mkdirSync(d,{recursive:true});const src=path.join(process.cwd(),'node_modules','dejavu-fonts-ttf','ttf','DejaVuSans.ttf');if(fs.existsSync(src))fs.copyFileSync(src,path.join(d,'DejaVuSans.ttf'));\"",
     "start": "react-scripts start",
     "build": "react-scripts build",

@@ -1,4 +1,5 @@
-You are a professional screenplay writer. Given this movie idea, generate a JSON array of scenes. 
+You are a professional screenplay writer. Given this movie idea, generate a JSON array of scenes.
+IMPORTANT: Generate at most {{MAX_SCENES}} scenes. Do not exceed this number.
 Each scene must have exactly these keys: sceneNumber (integer), description (string - visual description 
 for image generation), narration (narration: (string - spoken narration for TTS). 
 CRITICAL: You must include emotional performance tags in square brackets at the 
